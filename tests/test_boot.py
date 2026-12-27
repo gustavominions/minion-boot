@@ -128,24 +128,28 @@ class Boot(unittest.TestCase):
         self.assertIn("DISK 81", trace)
 
     def test_idt(self):
+        kernel = Path("build/kernel.elf").read_bytes()
+        entry, table = unpack_from("<II", kernel, 24)
+        offset, address = unpack_from("<II", kernel, table + 4)
+        start = elf + offset + entry - address
         for code in (b"\xcc", b"\x0f\x0b", b"\x66\xb8\x18\x00\x8e\xd8",
                      b"\x31\xc0\x8e\xd8\x8e\xc0\xfd\xcc"):
             with self.subTest(code=code):
-                _, trace = self.boot("E601 CPU EXCEPTION", [(elf + 4096, code)])
+                _, trace = self.boot("E601 CPU EXCEPTION", [(start, code)])
                 self.assertIn("KERNEL LOADED", trace)
-        self.boot("E602 KERNEL RETURNED", [(elf + 4096, b"\xc3")])
+        self.boot("E602 KERNEL RETURNED", [(start, b"\xc3")])
 
     def test_fragmented(self):
         kernel = Path("build/kernel.elf").read_bytes()
         chunk = image.cluster
         self.boot(running, [
-            (fat + 6, pack("<HH", 300, 0)),
-            (fat + 600, pack("<H", 5)),
-            (elf + 298 * chunk, kernel[2 * chunk:3 * chunk]),
-            (elf + 2 * chunk, bytes(chunk)),
+            (fat + 4, pack("<HH", 300, 0)),
+            (fat + 600, pack("<H", 4)),
+            (elf + 298 * chunk, kernel[chunk:2 * chunk]),
+            (elf + chunk, bytes(chunk)),
             (root, b"A" * 11 + b"\x0f" + bytes(20)),
             (root + 32, pack("<11sB14xHI", b"KERNEL  ELF", 32, 2, len(kernel))),
-        ])
+        ], staged=kernel)
 
     def test_batches(self):
         kernel = Path("build/kernel.elf").read_bytes()
@@ -271,7 +275,7 @@ class Boot(unittest.TestCase):
             ("E503", ph + 4, pack("<I", 0xfffff000)),
             ("E503", ph + 28, pack("<I", 3)),
             ("E503", ph + 4, pack("<I", 0x1001)),
-            ("E504", ph + 8, pack("<II", 0xfffff000, 0xfffff000)),
+            ("E504", ph + 8, pack("<II", 0xffffff00, 0xffffff00)),
             ("E504", ph + 8, pack("<II", 0x8000, 0x8000)),
             ("E504", ph + 8, pack("<II", 0x8000000, 0x8000000)),
             ("E505", ph + 40, pack("<II", 0x100000, 0x100000)),

@@ -5,8 +5,9 @@ else
 PYTHON ?= python3
 endif
 QEMU ?= qemu-system-i386
+QEMU_FLAGS ?= -global e1000.romfile=
 IMAGE = build/minion-boot.img
-VM = $(QEMU) -m 64M -drive format=raw,file=$(IMAGE),if=ide,snapshot=on -no-reboot -debugcon stdio
+VM = $(QEMU) $(QEMU_FLAGS) -m 64M -drive format=raw,file=$(IMAGE),if=ide,snapshot=on -no-reboot -debugcon stdio
 
 .PHONY: all clean run debug inspect test
 all: $(IMAGE)
@@ -27,7 +28,7 @@ build/entry.o: kernel/entry.asm include/bootinfo.inc include/text.inc | build
 	nasm -Werror -f elf32 -g -F dwarf $< -o $@
 
 build/kernel.elf: build/entry.o kernel/linker.ld
-	$(CROSS)ld -m elf_i386 -nostdlib -T kernel/linker.ld -z max-page-size=0x1000 -o $@ $<
+	$(CROSS)ld -m elf_i386 -nostdlib -n -T kernel/linker.ld -z max-page-size=0x1000 -o $@ $<
 
 $(IMAGE): build/mbr.bin build/stage2.bin build/kernel.elf tools/image.py
 	$(PYTHON) tools/image.py
