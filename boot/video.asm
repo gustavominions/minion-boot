@@ -15,12 +15,6 @@ video:
     mov dword [INFO+boot.vram],0xa0000
     mov dword [INFO+boot.pitch],320
     or byte [INFO+boot.flags],4
-    xor ax,ax
-    xor bx,bx
-    mov cx,320
-    mov dx,200
-    xor bp,bp
-    call fill_rect16
     mov bp,2
     mov bx,15
     mov ax,100

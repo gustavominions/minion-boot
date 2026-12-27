@@ -2,31 +2,48 @@ sector equ 0xc000
 
 read_sector:
     pushad
-    cmp eax,[INFO+boot.sectors]
+    mov cx,1
+    mov dx,sector >> 4
+    jmp issue_read
+
+read_blocks:
+    pushad
+issue_read:
+    movzx edi,cx
+    dec edi
+    cmp edi,31
+    ja disk_error
+    add edi,eax
+    jc disk_error
+    cmp edi,[INFO+boot.sectors]
     jae disk_error
     add eax,[INFO+boot.lba]
     jc disk_error
-    mov [read_lba],eax
     mov byte [retries],3
 .read:
     mov si,packet
-    mov dword [si],0x00010010
-    mov dword [si+4],sector
-    mov eax,[read_lba]
+    mov word [si],16
+    mov [si+2],cx
+    mov word [si+4],0
+    mov [si+6],dx
     mov [si+8],eax
     mov dword [si+12],0
+    pushad
     mov dl,[INFO+boot.drive]
     mov ah,0x42
     bios 0x13
+    popad
     jc .retry
-    cmp word [packet+2],1
+    cmp [packet+2],cx
     je .done
 .retry:
     dec byte [retries]
     jz disk_error
+    pushad
     mov dl,[INFO+boot.drive]
     xor ah,ah
     bios 0x13
+    popad
     jmp .read
 .done:
     popad
@@ -163,8 +180,15 @@ load_file:
     cmp ebp,FILE_LIMIT
     ja too_large
     mov [INFO+boot.file_size],ebp
+    add ebp,511
+    shr ebp,9
     movzx ebx,word [bx+26]
     mov dx,FILE_BASE >> 4
+.run:
+    lea esi,[ebx-2]
+    imul esi,[spc]
+    add esi,[first_data]
+    xor edi,edi
 .cluster:
     cmp bx,2
     jb bad_chain
@@ -172,45 +196,90 @@ load_file:
     jae bad_chain
     cmp bx,0xfff0
     jae bad_chain
-    mov ecx,[spc]
-    lea eax,[ebx-2]
-    imul eax,ecx
-    add eax,[first_data]
-.copy:
-    call read_sector
-    push cx
-    mov cx,512
-    cmp ebp,512
-    jae .whole
-    mov cx,bp
-.whole:
-    mov si,sector
-    xor di,di
-    mov es,dx
-    rep movsb
-    push ds
-    pop es
-    pop cx
-    add dx,32
-    inc eax
-    sub ebp,512
-    ja .more
-    xor ebp,ebp
-    jmp .link
-.more:
-    loop .copy
-.link:
     mov eax,ebx
     shr eax,8
     add eax,[fat]
+    cmp eax,[cached_fat]
+    je .link
     call read_sector
-    and bx,255
-    shl bx,1
-    movzx ebx,word [sector+bx]
-    test ebp,ebp
-    jnz .cluster
-    cmp bx,0xfff8
+    mov [cached_fat],eax
+.link:
+    movzx eax,bl
+    movzx eax,word [sector+eax*2]
+    add edi,[spc]
+    cmp edi,ebp
+    jae .last
+    lea ecx,[ebx+1]
+    mov ebx,eax
+    cmp ecx,ebx
+    je .cluster
+    jmp .transfer
+.last:
+    cmp ax,0xfff8
     jb bad_chain
+    mov edi,ebp
+.transfer:
+    sub ebp,edi
+    mov eax,esi
+.batch:
+    mov ecx,0x1000
+    mov si,dx
+    and si,0xfff
+    sub cx,si
+    shr ecx,5
+    cmp ecx,32
+    jbe .limit
+    mov ecx,32
+.limit:
+    cmp ecx,edi
+    jb .read
+    mov ecx,edi
+    test ebp,ebp
+    jnz .read
+    test word [INFO+boot.file_size],511
+    jz .read
+    push eax
+    push edx
+    mov eax,sector
+    mov edx,ecx
+    shl edx,9
+    add edx,eax
+    call usable
+    pop edx
+    pop eax
+    jnc .tail
+    dec ecx
+.read:
+    call read_blocks
+    add eax,ecx
+    sub edi,ecx
+    shl cx,5
+    add dx,cx
+    test edi,edi
+    jnz .batch
+    test ebp,ebp
+    jnz .run
+    ret
+.tail:
+    push dx
+    mov dx,sector >> 4
+    call read_blocks
+    pop es
+    dec cx
+    shl cx,9
+    mov ax,[INFO+boot.file_size]
+    and ax,511
+    add cx,ax
+    mov si,sector
+    xor di,di
+    mov ax,cx
+    shr cx,2
+    rep movsd
+    mov cx,ax
+    and cx,3
+    rep movsb
+    push ds
+    pop es
     ret
 
 %macro failure 2
@@ -232,7 +301,7 @@ failure too_large,'E205 KERNEL TOO LARGE'
 align 4
 packet:
     times 16 db 0
-read_lba dd 0
+cached_fat dd -1
 fat dd 0
 root dd 0
 first_data dd 0

@@ -5,11 +5,34 @@
     %elifdef SHORT_READ
         cmp ah,0x42
         jne %%pass
+        cmp word [si+2],1
+        jbe %%pass
         dec word [si+2]
         clc
         jmp %%done
     %%pass:
         int 0x13
+    %%done:
+    %elifdef TRACE_READS
+        cmp ah,0x42
+        jne %%pass
+        push ax
+        mov al,'#'
+        out 0xe9,al
+        mov ax,[si+6]
+        and ax,0xfff
+        shr ax,5
+        add ax,[si+2]
+        cmp ax,128
+        pop ax
+        ja %%fail
+        cmp word [si+2],32
+        ja %%fail
+    %%pass:
+        int 0x13
+        jmp %%done
+    %%fail:
+        stc
     %%done:
     %elifdef RETRY
         cmp ah,0x42

@@ -74,16 +74,28 @@ def layout(stage=None):
     yield root, pack("<11sB12xHHI", b"KERNEL  ELF", 32, 33, 2, len(elf))
     yield data, elf
 
+def check_gap(disk, end):
+    left = end - disk.tell()
+    if left < 0:
+        sys.exit(f"overlap at {end:#x}")
+    blank = bytes(min(left, 256 * 1024))
+    while left:
+        n = min(left, len(blank))
+        if disk.read(n) != blank[:n]:
+            sys.exit(f"invalid disk padding near {end - left:#x}")
+        left -= n
+
 if __name__ == "__main__":
     blocks = list(layout())
     size = (start + sectors) * 512
     if "--check" in sys.argv:
         with image.open("rb") as disk:
             for offset, block in blocks:
-                gap = disk.read(offset - disk.tell())
-                if any(gap) or disk.read(len(block)) != block:
+                check_gap(disk, offset)
+                if disk.read(len(block)) != block:
                     sys.exit(f"image mismatch at {offset:#x}")
-            if image.stat().st_size != size or any(disk.read()):
+            check_gap(disk, size)
+            if disk.read(1):
                 sys.exit("invalid disk tail")
         print(f"FAT16 LBA {start}, KERNEL.ELF {len(blocks[-1][1])} bytes")
     else:

@@ -1,3 +1,4 @@
+from io import BytesIO
 import subprocess
 import tempfile
 import time
@@ -19,7 +20,7 @@ def usable_kib(trace):
     return int(trace.split("USABLE ")[1].split()[0])
 
 class Boot(unittest.TestCase):
-    def boot(self, expected, changes=(), ram=64, screen=False, second=False, stage=None):
+    def boot(self, expected, changes=(), ram=64, screen=False, second=False, stage=None, staged=None):
         with tempfile.TemporaryDirectory(dir="build") as tmp:
             disk = Path(tmp, "disk.img")
             log = Path(tmp, "debug")
@@ -50,6 +51,8 @@ class Boot(unittest.TestCase):
                     commands = f"pmemsave 0x5700 96 {dump}\ninfo registers\nquit\n"
                     if screen or expected == "VGA":
                         commands = f"pmemsave 0xa0000 65536 {dump}.vga\n" + commands
+                    if staged is not None:
+                        commands = f"pmemsave 0x20000 {len(staged)} {dump}.elf\n" + commands
                     output, _ = vm.communicate(commands.encode(), timeout=3)
                 finally:
                     if vm.poll() is None:
@@ -66,6 +69,8 @@ class Boot(unittest.TestCase):
                 self.assertEqual(Path(dump + ".vga").read_bytes(), pixels)
             elif screen:
                 self.check_art(Path(dump + ".vga").read_bytes())
+            if staged is not None:
+                self.assertTrue(Path(dump + ".elf").read_bytes() == staged, "staged ELF mismatch")
             return Path(dump).read_bytes(), trace
 
     def check_art(self, vram):
@@ -142,6 +147,35 @@ class Boot(unittest.TestCase):
             (root + 32, pack("<11sB14xHI", b"KERNEL  ELF", 32, 2, len(kernel))),
         ])
 
+    def test_batches(self):
+        kernel = Path("build/kernel.elf").read_bytes()
+        chunk = image.cluster
+        with tempfile.TemporaryDirectory(dir="build") as tmp:
+            binary = Path(tmp, "stage.bin")
+            subprocess.run(["nasm", "-f", "bin", "-DTRACE_READS", "-p", "tests/bios.inc",
+                            "boot/stage2.asm", "-o", binary], check=True)
+            stage = binary.read_bytes()
+        _, trace = self.boot(running, stage=stage, staged=kernel)
+        self.assertEqual(trace.count("#"), 3 + (len(kernel) + 16383) // 16384)
+        for size in (65537, 0x60000):
+            with self.subTest(size=size):
+                payload = kernel + bytes(i % 251 for i in range(size - len(kernel)))
+                count = (size + chunk - 1) // chunk
+                chain = [2, *range(250, 249 + count)]
+                changes = [(root + 28, pack("<I", size))]
+                for i, cluster in enumerate(chain):
+                    link = chain[i+1] if i+1 < count else 0xffff
+                    changes.append((fat + 2 * cluster, pack("<H", link)))
+                    block = payload[i*chunk:(i+1)*chunk]
+                    changes.append((elf + (cluster - 2) * chunk, block.ljust(chunk, b"\xa5")))
+                self.boot(running, changes, stage=stage, staged=payload)
+
+    def test_padding(self):
+        for pos in (0, 262143, 262144, 262145):
+            disk = BytesIO(bytes(pos) + b"\x01" + bytes(262145 - pos))
+            with self.assertRaises(SystemExit):
+                image.check_gap(disk, 262146)
+
     def test_single_cluster(self):
         code = b"".join(bytes((0xb0, c, 0xe6, 0xe9)) for c in b"TINY") + b"\xf4\xeb\xfd"
         header = bytearray(Path("build/kernel.elf").read_bytes()[:84])
@@ -154,6 +188,7 @@ class Boot(unittest.TestCase):
         _, base = self.boot(running)
         for mode, expected in [
             ("NO_EDD", "E001"), ("SHORT_READ", "E002"),
+            ("SHORT_READ", "E103"), ("RESERVE=0xc200", running),
             ("RETRY", running), ("CLOBBER", running),
             ("LOW_EBDA", running), ("NO_STACK", "E301"),
             ("VGA=16", "VGA"), ("VGA=32", "VGA"),
@@ -165,7 +200,7 @@ class Boot(unittest.TestCase):
             ("A20_OFF", running), ("STUCK_A20", "E402"),
         ]:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir="build") as tmp:
-                mbr = mode in ("NO_EDD", "SHORT_READ")
+                mbr = expected in ("E001", "E002")
                 source = "boot/mbr.asm" if mbr else "boot/stage2.asm"
                 binary = Path(tmp, "test.bin")
                 args = ["nasm", "-f", "bin", "-D" + mode]
