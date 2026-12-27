@@ -70,7 +70,19 @@ ready:
 .loaded:
     cmp byte [0x8000],0xea
     jne missing
+    cmp dword [0x8001],0x8009
+    jne missing
     cmp dword [0x8005],'MNB2'
+    jne missing
+    mov si,0x8000
+    mov cx,16384
+    xor eax,eax
+    xor ebx,ebx
+.sum:
+    lodsb
+    add ebx,eax
+    loop .sum
+    cmp ebx,[stage_sum]
     jne missing
     mov dl,[drive]
     jmp 0:0x8000
@@ -116,7 +128,8 @@ align 4
 dap:
     times 16 db 0
 
-times 440-($-$$) db 0
+times 436-($-$$) db 0
+stage_sum dd 0
 dd 0
 dw 0
 times 64 db 0

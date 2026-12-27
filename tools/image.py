@@ -20,7 +20,7 @@ def check_elf(elf):
     size, stride, count = unpack_from("<HHH", elf, 40)
     if (kind, arch, version, size, stride) != (2, 3, 1, 52, 32):
         raise ValueError("expected i386 ET_EXEC")
-    if not 1 <= count <= 16 or ph + count * stride > len(elf):
+    if not 1 <= count <= 16 or ph < size or ph + count * stride > len(elf):
         raise ValueError("bad program header table")
     ranges = []
     executable = False
@@ -38,20 +38,22 @@ def check_elf(elf):
         if any(pa < hi and end > lo for lo, hi in ranges):
             raise ValueError("overlapping segments")
         ranges.append((pa, end))
-        if flags & 1 and pa <= entry < end:
+        if flags & 1 and pa <= entry < pa + n:
             executable = True
     if not executable:
         raise ValueError("entry outside executable segment")
 
-def layout():
+def layout(stage=None):
     mbr = bytearray((build / "mbr.bin").read_bytes())
-    stage = (build / "stage2.bin").read_bytes()
+    if stage is None:
+        stage = (build / "stage2.bin").read_bytes()
     elf = (build / "kernel.elf").read_bytes()
     check_elf(elf)
-    if len(mbr) != 512 or mbr[440:] != bytes(70) + b"\x55\xaa":
+    if len(mbr) != 512 or mbr[436:] != bytes(74) + b"\x55\xaa":
         raise ValueError("invalid MBR trailer")
-    if len(stage) > 16384 or stage[5:9] != b"MNB2":
+    if not 9 < len(stage) <= 16384 or not stage.startswith(b"\xea\x09\x80\0\0MNB2"):
         raise ValueError("invalid stage 2")
+    pack_into("<I", mbr, 436, sum(stage))
     chs = b"\xfe\xff\xff"
     pack_into("<B3sB3sII", mbr, 446, 0x80, chs, 14, chs, start, sectors)
     yield 0, mbr

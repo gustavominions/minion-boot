@@ -131,11 +131,18 @@ protected:
     jmp [ebx+boot.entry]
 
 fault:
-    cld
     mov esi,exception
-    jmp fatal32
+    jmp stop
 returned:
     mov esi,unexpected
+stop:
+    cli
+    cld
+    mov ax,16
+    mov ds,ax
+    mov es,ax
+    mov ss,ax
+    mov esp,[stack_top]
     jmp fatal32
 
 pm_ok db 'PROTECTED MODE',0

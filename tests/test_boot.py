@@ -15,13 +15,16 @@ elf = image.data
 ph = elf + 52
 running = "MINION KERNEL RUNNING"
 
+def usable_kib(trace):
+    return int(trace.split("USABLE ")[1].split()[0])
+
 class Boot(unittest.TestCase):
-    def boot(self, expected, changes=(), ram=64, screen=False):
+    def boot(self, expected, changes=(), ram=64, screen=False, second=False, stage=None):
         with tempfile.TemporaryDirectory(dir="build") as tmp:
             disk = Path(tmp, "disk.img")
             log = Path(tmp, "debug")
             with disk.open("wb") as f:
-                for offset, block in image.layout():
+                for offset, block in image.layout(stage):
                     f.seek(offset)
                     f.write(block)
                 f.truncate(image.image.stat().st_size)
@@ -30,7 +33,12 @@ class Boot(unittest.TestCase):
                     f.write(block)
             cmd = ["qemu-system-i386", "-display", "none", "-no-reboot",
                    "-cpu", "qemu32", "-m", str(ram), "-monitor", "stdio",
-                   "-debugcon", f"file:{log}", "-drive", f"file={disk},format=raw,snapshot=on"]
+                   "-debugcon", f"file:{log}"]
+            if second:
+                first = Path(tmp, "first.img")
+                subprocess.run(["nasm", "-f", "bin", "tests/second.asm", "-o", first], check=True)
+                cmd.extend(["-drive", f"file={first},format=raw,if=ide,snapshot=on"])
+            cmd.extend(["-drive", f"file={disk},format=raw,if=ide,snapshot=on"])
             with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
                 try:
                     deadline = time.monotonic() + 6
@@ -77,6 +85,26 @@ class Boot(unittest.TestCase):
         for x in range(92, 232, 20):
             self.assertEqual(vram[44 * 320 + x:44 * 320 + x + 16], bytes([3]) * 16)
 
+    def test_image(self):
+        with image.image.open("rb") as disk:
+            mbr = disk.read(512)
+            self.assertEqual(mbr[510:], b"\x55\xaa")
+            self.assertEqual(mbr[446], 0x80)
+            self.assertEqual(mbr[450], 14)
+            self.assertEqual(unpack_from("<II", mbr, 454), (2048, 131072))
+            stage = disk.read(16384)
+            self.assertEqual(stage, Path("build/stage2.bin").read_bytes().ljust(16384, b"\0"))
+            self.assertEqual(sum(stage), unpack_from("<I", mbr, 436)[0])
+            disk.seek(2048 * 512)
+            volume = disk.read(512)
+            self.assertEqual(unpack_from("<II", volume, 28), (2048, 131072))
+            reserved, copies, entries = unpack_from("<HBH", volume, 14)
+            sectors = unpack_from("<H", volume, 22)[0]
+            disk.seek((2048 + reserved + copies * sectors) * 512)
+            self.assertEqual(disk.read(11), b"KERNEL  ELF")
+            self.assertEqual(entries, 512)
+            self.assertEqual(disk.seek(0, 2), 65 * 1024 * 1024)
+
     def test_handoff(self):
         for ram in (8, 64, 256):
             with self.subTest(ram=ram):
@@ -88,6 +116,19 @@ class Boot(unittest.TestCase):
                 self.assertEqual(unpack_from("<III", info, 48), (0xa0000, 320, 1))
                 self.assertEqual(unpack_from("<I", info, 84)[0], Path("build/kernel.elf").stat().st_size)
                 self.assertIn("KERNEL LOADED", trace)
+
+    def test_second_drive(self):
+        info, trace = self.boot(running, second=True)
+        self.assertEqual(info[8], 0x81)
+        self.assertIn("DISK 81", trace)
+
+    def test_idt(self):
+        for code in (b"\xcc", b"\x0f\x0b", b"\x66\xb8\x18\x00\x8e\xd8",
+                     b"\x31\xc0\x8e\xd8\x8e\xc0\xfd\xcc"):
+            with self.subTest(code=code):
+                _, trace = self.boot("E601 CPU EXCEPTION", [(elf + 4096, code)])
+                self.assertIn("KERNEL LOADED", trace)
+        self.boot("E602 KERNEL RETURNED", [(elf + 4096, b"\xc3")])
 
     def test_fragmented(self):
         kernel = Path("build/kernel.elf").read_bytes()
@@ -110,11 +151,15 @@ class Boot(unittest.TestCase):
                            (root + 28, pack("<I", 84 + len(code)))])
 
     def test_firmware(self):
+        _, base = self.boot(running)
         for mode, expected in [
             ("NO_EDD", "E001"), ("SHORT_READ", "E002"),
             ("RETRY", running), ("CLOBBER", running),
             ("LOW_EBDA", running), ("NO_STACK", "E301"),
             ("VGA=16", "VGA"), ("VGA=32", "VGA"),
+            ("RESERVE=0x21000", "E301"), ("RESERVE=0x100800", "E504"),
+            ("RESERVE=0x103000", "E504"), ("RESERVE=0x200000", running),
+            ("DUPLICATE", running), ("MAP_WRAP", "E301"),
             ("MAP20", running), ("MAP24", running), ("MAP_LOOP", "E302"),
             ("DIRTY_BSS", running), ("NO_RAM", "E301"), ("NO_CPUID", running),
             ("A20_OFF", running), ("STUCK_A20", "E402"),
@@ -129,25 +174,43 @@ class Boot(unittest.TestCase):
                 subprocess.run([*args, "-p", "tests/bios.inc", source, "-o", binary], check=True)
                 patch = binary.read_bytes()
                 if mbr:
-                    patch = patch[:440]
-                info, trace = self.boot(expected, [(0 if mbr else 512, patch)])
+                    info, trace = self.boot(expected, [(0, patch[:436])])
+                else:
+                    info, trace = self.boot(expected, stage=patch)
+                if mode == "RESERVE=0x200000":
+                    self.assertEqual(usable_kib(trace), usable_kib(base) - 4)
+                if mode == "DUPLICATE":
+                    self.assertEqual(usable_kib(trace), usable_kib(base))
                 if mode == "NO_CPUID":
                     self.assertEqual(info[56:84], bytes(28))
                     self.assertIn("UNKNOWN", trace)
 
     def test_disk_errors(self):
         for code, offset, patch in [
+            ("S1-E03", 513, bytes(4)),
+            ("S1-E03", 1024, bytes(256)),
             ("S1-E03", 517, bytes(4)),
             ("E101", 446, b"\0"),
+            ("E101", 462, b"\x80"),
+            ("E101", 454, pack("<I", 32)),
+            ("E101", 454, pack("<I", 0xfffffff0)),
             ("E102", 450, b"\x0c"),
             ("E103", 454, pack("<I", 200000)),
             ("E201", bpb + 11, pack("<H", 4096)),
             ("E201", bpb + 13, b"\x03"),
+            ("E201", bpb + 14, bytes(2)),
+            ("E201", bpb + 16, bytes(1)),
+            ("E201", bpb + 17, bytes(2)),
+            ("E201", bpb + 19, pack("<H", 32000)),
+            ("E201", bpb + 22, pack("<H", 1)),
+            ("E201", bpb + 28, bytes(4)),
             ("E201", bpb + 32, pack("<I", 131073)),
             ("E202", bpb + 13, b"\x40"),
             ("E203", root, b"\0"),
             ("E203", root, b"\xe5"),
             ("E203", root + 11, b"\x10"),
+            ("E204", root + 20, b"\x01"),
+            ("E204", root + 26, pack("<H", 32700)),
             ("E204", root + 28, bytes(4)),
             ("E205", root + 28, pack("<I", 0x60001)),
             *(("E204", fat + 4, pack("<H", n)) for n in (0, 1, 2, 0xfff7, 0xffff)),
@@ -162,14 +225,23 @@ class Boot(unittest.TestCase):
             ("E502", elf + 5, b"\x02"),
             ("E502", elf + 16, b"\x03"),
             ("E502", elf + 18, b"\x3e"),
+            ("E502", ph + 8, pack("<I", 0x101000)),
+            ("E502", ph, b"\x02"),
             ("E502", ph, b"\x03"),
+            ("E503", elf + 28, bytes(4)),
+            ("E503", elf + 44, bytes(2)),
             ("E503", elf + 28, pack("<I", 0xfffffff0)),
             ("E503", elf + 44, b"\x11"),
             ("E503", ph + 16, pack("<I", 0x2000)),
             ("E503", ph + 4, pack("<I", 0xfffff000)),
             ("E503", ph + 28, pack("<I", 3)),
+            ("E503", ph + 4, pack("<I", 0x1001)),
+            ("E504", ph + 8, pack("<II", 0xfffff000, 0xfffff000)),
+            ("E504", ph + 8, pack("<II", 0x8000, 0x8000)),
             ("E504", ph + 8, pack("<II", 0x8000000, 0x8000000)),
             ("E505", ph + 40, pack("<II", 0x100000, 0x100000)),
+            ("E506", ph + 16, bytes(4)),
+            ("E506", ph + 24, pack("<I", 4)),
             ("E506", elf + 24, pack("<I", 0x102000)),
         ]:
             with self.subTest(code=code, offset=offset):

@@ -30,6 +30,11 @@ memory_map:
     mov eax,[di+8]
     or eax,[di+12]
     jz .skip
+    mov eax,[di]
+    mov edx,[di+4]
+    add eax,[di+8]
+    adc edx,[di+12]
+    jc .bad
     inc word [INFO+boot.count]
     add di,24
 .skip:

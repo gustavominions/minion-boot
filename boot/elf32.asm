@@ -24,6 +24,8 @@ load_elf:
     inc eax
     shl eax,5
     mov esi,[ebx+28]
+    cmp esi,52
+    jb bad_phdr
     add eax,esi
     jc bad_phdr
     cmp eax,ecx
@@ -101,7 +103,8 @@ load_elf:
     mov ebx,[FILE_BASE+24]
     cmp ebx,eax
     jb .next
-    cmp ebx,edx
+    add eax,[esi+16]
+    cmp ebx,eax
     jae .next
     mov [INFO+boot.entry],ebx
 .next:

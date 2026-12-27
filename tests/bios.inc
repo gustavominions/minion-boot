@@ -44,6 +44,31 @@
 %elif %1 = 0x15
     cmp eax,0xe820
     jne %%bios
+    %ifdef DUPLICATE
+        %define RESERVE 0x200000
+    %endif
+    %ifdef RESERVE
+        test ebx,ebx
+        jnz %%resume
+        mov dword [di],RESERVE
+        mov dword [di+4],0
+        mov dword [di+8],4096
+        mov dword [di+12],0
+        %ifdef DUPLICATE
+            mov dword [di+16],1
+        %else
+            mov dword [di+16],2
+        %endif
+        mov ebx,-1
+        mov eax,edx
+        clc
+        jmp %%done
+    %%resume:
+        cmp ebx,-1
+        jne %%query
+        xor ebx,ebx
+    %%query:
+    %endif
     int 0x15
     jc %%done
     %ifdef MAP20
@@ -52,6 +77,10 @@
     %elifdef MAP24
         mov ecx,24
         mov dword [di+20],1
+    %elifdef MAP_WRAP
+        mov dword [di],-2048
+        mov dword [di+4],-1
+        mov dword [di+8],4096
     %elifdef MAP_LOOP
         xor ebx,ebx
         inc ebx

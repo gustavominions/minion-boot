@@ -44,28 +44,7 @@ _start:
     mov ecx,12
     rep movsb
 .screen:
-    mov esi,[ebx+boot.map]
-    movzx ecx,word [ebx+boot.count]
-    xor eax,eax
-.sum:
-    cmp dword [esi+16],1
-    jne .next
-    cmp dword [esi+4],0
-    jne .next
-    mov edx,[esi+8]
-    add edx,[esi]
-    jc .limit
-    cmp dword [esi+12],0
-    je .add
-.limit:
-    xor edx,edx
-.add:
-    sub edx,[esi]
-    shr edx,10
-    add eax,edx
-.next:
-    add esi,24
-    loop .sum
+    call usable_kib
     mov edi,ram_kib
     call decimal
     mov esi,cpu_line
@@ -99,6 +78,65 @@ _start:
     mov dl,4
     call text32
     jmp .halt
+
+usable_kib:
+    xor eax,eax
+    xor edx,edx
+    xor edi,edi
+.span:
+    mov ebp,-1
+    mov esi,[INFO+boot.map]
+    movzx ecx,word [INFO+boot.count]
+    xor ebx,ebx
+.range:
+    cmp dword [esi+4],0
+    jne .next
+    push eax
+    mov eax,[esi]
+    cmp eax,edi
+    jbe .started
+    dec eax
+    jmp .boundary
+.started:
+    add eax,[esi+8]
+    jc .above
+    cmp dword [esi+12],0
+    jne .above
+    cmp eax,edi
+    jbe .restore
+    dec eax
+    jmp .type
+.above:
+    mov eax,-1
+.type:
+    cmp dword [esi+16],1
+    jne .reserved
+    or bl,1
+    jmp .boundary
+.reserved:
+    or bl,2
+.boundary:
+    cmp eax,ebp
+    jae .restore
+    mov ebp,eax
+.restore:
+    pop eax
+.next:
+    add esi,24
+    loop .range
+    cmp bl,1
+    jne .advance
+    mov ecx,ebp
+    sub ecx,edi
+    stc
+    adc eax,ecx
+    adc edx,0
+.advance:
+    lea edi,[ebp+1]
+    test edi,edi
+    jnz .span
+    shrd eax,edx,10
+    ret
 
 decimal:
     mov ecx,10

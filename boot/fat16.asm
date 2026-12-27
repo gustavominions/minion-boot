@@ -35,13 +35,21 @@ read_sector:
 mount:
     mov si,0x7dbe
     mov cx,4
+    xor bx,bx
 .scan:
+    cmp byte [si],0
+    je .next
     cmp byte [si],0x80
-    je .active
+    jne no_partition
+    test bx,bx
+    jnz no_partition
+    mov bx,si
+.next:
     add si,16
     loop .scan
-    jmp no_partition
-.active:
+    test bx,bx
+    jz no_partition
+    mov si,bx
     cmp byte [si+4],0x0e
     je .fat
     cmp byte [si+4],6
@@ -99,7 +107,11 @@ mount:
     mov [first_data],edx
     movzx eax,word [si+19]
     test eax,eax
-    jnz .total
+    jz .large
+    cmp dword [si+32],0
+    jne bad_bpb
+    jmp .total
+.large:
     mov eax,[si+32]
 .total:
     cmp eax,[INFO+boot.sectors]
